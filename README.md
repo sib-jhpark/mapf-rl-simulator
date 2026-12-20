@@ -194,3 +194,9 @@ leader emergency stop, target-change braking, corridor exits/head-on deadlock,
 forecast wait-cycle recovery,
 cancellation/disconnect braking), plus `cargo test traffic --lib` (atomic contention,
 rolling release/extension and FIFO) and `cargo test passage --lib` (rear clearance).
+
+## License
+
+Original project materials are covered by the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). Third-party materials retain their own terms.
+
+This license covers only this repository. The MAPF-RL Core is licensed separately.

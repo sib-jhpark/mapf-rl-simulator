@@ -3,6 +3,7 @@ name = "mapf-rl-simulator"
 version = "0.0.0"
 edition = "2024"
 publish = false
+license-file = "LICENSE"
 description = "Deterministic MAPF-RL virtual robot simulator"
 
 [lib]
