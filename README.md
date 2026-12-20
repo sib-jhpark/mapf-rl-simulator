@@ -218,3 +218,9 @@ child를 일시정지한 뒤 READY를 ACK한다. ACTIVE가 되면 재개한다.
 checkpoint·spool은 맵별·활성화 세대별 경로를 사용한다. 같은 세대의 서버 재시작은 복구하지만 새 맵 활성화는
 이전 실행 파일을 재사용하지 않는다. REST·WebSocket에 활성화 세대를 보내 이전 runtime의 입력을 Core가 거부하게 한다.
 Docker 빌드는 노트북 부하를 줄이기 위해 Rust 컴파일 작업 수를 1로 제한한다.
+
+## License
+
+Original project materials are covered by the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). Third-party materials retain their own terms.
+
+This license covers only this repository. The MAPF-RL Core is licensed separately.
