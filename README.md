@@ -1,5 +1,11 @@
 # MAPF-RL Simulator
 
+## R5 오프라인 연구용 실행기
+
+[`r5_lab`](examples/r5_lab.rs)은 Core의 [분산형 MBRL 실험](../mapf-rl-core/docs/local-mbrl/v0.0.0.1/IMPLEMENTATION.md)에만 사용하는 독립 Cargo 예제다.
+운영 세션이나 데이터베이스에 연결하지 않는다. 예제의 셀 정지 물리와 연구용 정책 파일은 운영 권한·안전 검증과 분리한다.
+기존 `cargo run`과 운영 바이너리에는 포함하지 않는다.
+
 ## 전체 로컬 환경 실행 (Docker Compose)
 
 Sibling 저장소가 같은 parent 아래 있고 Infra `.env`의 DB/Redis 설정이 준비되어 있으면:
