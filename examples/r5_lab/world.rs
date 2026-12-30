@@ -1,0 +1,149 @@
+//! Offline geometry for 1 m cardinal edges and circular turn envelopes only.
+use super::motion::{Cell, DIRECTIONS, Profiles, Robot};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+
+const TURN_RADIUS_M: f64 = 0.31;
+const WALL_CLEARANCE_M: f64 = 0.08;
+const BODY_SEPARATION_M: f64 = 0.2;
+
+// A unit cardinal sweep stays at least 0.5 m from a blocked cell. Two such
+// sweeps (including point turns) without common vertices are >=1 m apart.
+// Keeping both endpoints reserved covers every point of a braking trajectory
+// along the edge, regardless of the robots' relative progress in the tick.
+const _: () = assert!(TURN_RADIUS_M + WALL_CLEARANCE_M <= 0.5);
+const _: () = assert!(2.0 * TURN_RADIUS_M + BODY_SEPARATION_M <= 1.0);
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Frame {
+    pub tick: u64,
+    pub cells: Vec<Cell>,
+    pub headings: Vec<u8>,
+    pub remaining: Vec<usize>,
+    pub processing: Vec<&'static str>,
+    pub positions: Vec<[f64; 2]>,
+    pub yaw_radians: Vec<f64>,
+}
+
+pub struct World {
+    free: HashSet<Cell>,
+    robots: Vec<Robot>,
+    held: HashSet<Cell>,
+    tick: u64,
+}
+
+impl World {
+    pub fn reset(free: Vec<Cell>, starts: Vec<Cell>, headings: Vec<u8>) -> Result<Self, &'static str> {
+        if starts.is_empty() || starts.len() != headings.len() || headings.iter().any(|h| *h > 3) {
+            return Err("need one cardinal heading per robot");
+        }
+        // Leave room to compute the adjacent cell even at the map boundary.
+        if free.iter().flatten().any(|&x| x == i32::MIN || x == i32::MAX) {
+            return Err("cell coordinate out of range");
+        }
+        let count = free.len();
+        let free: HashSet<_> = free.into_iter().collect();
+        if free.len() != count {
+            return Err("duplicate cells in map");
+        }
+        let robots = starts
+            .into_iter()
+            .zip(headings)
+            .map(|(cell, heading)| Robot::stopped(cell, heading))
+            .collect();
+        let mut world = Self {
+            free,
+            robots,
+            held: HashSet::new(),
+            tick: 0,
+        };
+        world.check_sweeps()?;
+        Ok(world)
+    }
+
+    // Independent of the proposed actions and their scores. A broken invariant
+    // aborts this trial instead of reporting the motion as a normal WAIT.
+    fn check_sweeps(&mut self) -> Result<(), &'static str> {
+        self.held.clear();
+        for robot in &self.robots {
+            let from = robot.cell;
+            let to = robot.target;
+            if !self.free.contains(&from) || !self.free.contains(&to)
+                || !self.held.insert(from) || (from != to && !self.held.insert(to))
+            {
+                return Err("unsafe or overlapping occupied cells");
+            }
+            let length = u64::from(from[0].abs_diff(to[0])) + u64::from(from[1].abs_diff(to[1]));
+            if length != (robot.pose.remaining != 0) as u64 || !robot.pose.yaw.is_finite() {
+                return Err("invalid swept edge");
+            }
+            for axis in 0..2 {
+                let low = f64::from(from[axis].min(to[axis]));
+                let high = f64::from(from[axis].max(to[axis]));
+                if !(low..=high).contains(&robot.pose.position[axis]) {
+                    return Err("trajectory left protected edge");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn initial(&self) -> Frame {
+        self.frame(vec!["PASS"; self.robots.len()])
+    }
+
+    fn frame(&self, processing: Vec<&'static str>) -> Frame {
+        Frame {
+            tick: self.tick,
+            cells: self.robots.iter().map(|r| r.cell).collect(),
+            headings: self.robots.iter().map(|r| r.pose.heading).collect(),
+            remaining: self.robots.iter().map(|r| r.pose.remaining).collect(),
+            processing,
+            positions: self.robots.iter().map(|r| r.pose.position).collect(),
+            yaw_radians: self.robots.iter().map(|r| r.pose.yaw).collect(),
+        }
+    }
+
+    pub fn step(&mut self, actions: &[u8], profiles: &Profiles) -> Result<Frame, &'static str> {
+        if actions.len() != self.robots.len() || actions.iter().any(|&a| a > 4) {
+            return Err("need one action in 0..=4 per robot");
+        }
+        let next_tick = self.tick.checked_add(1).ok_or("tick overflow")?;
+        let mut claims = HashMap::<Cell, usize>::new();
+        let mut processing = vec!["PASS"; actions.len()];
+        let mut requested = Vec::new();
+        for (index, (robot, &action)) in self.robots.iter().zip(actions).enumerate() {
+            if robot.pose.remaining > 0 {
+                processing[index] = "BUSY";
+            } else if action != 0 {
+                let heading = action - 1;
+                let [dx, dy] = DIRECTIONS[heading as usize];
+                let dest = [robot.cell[0] + dx, robot.cell[1] + dy];
+                if !self.free.contains(&dest) {
+                    processing[index] = "BLOCKED";
+                } else if self.held.contains(&dest) {
+                    processing[index] = "TRAFFIC";
+                } else {
+                    *claims.entry(dest).or_default() += 1;
+                    requested.push((index, dest, heading));
+                }
+            }
+        }
+        // Reject every contender for a shared destination. Never break ties
+        // with a robot ID. A running move keeps its claim through the last tick.
+        for (index, dest, heading) in requested {
+            if claims[&dest] == 1 {
+                self.robots[index].begin(dest, heading, profiles);
+            } else {
+                processing[index] = "TRAFFIC";
+            }
+        }
+        for robot in &mut self.robots {
+            robot.advance(profiles);
+        }
+        self.check_sweeps()?;
+        self.tick = next_tick;
+        Ok(self.frame(processing))
+    }
+}

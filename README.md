@@ -1,5 +1,11 @@
 # MAPF-RL Simulator
 
+## R5 오프라인 연구용 실행기
+
+[`r5_lab`](examples/r5_lab.rs)은 Core의 [분산형 MBRL 실험](../mapf-rl-core/docs/local-mbrl/v0.0.0.1/IMPLEMENTATION.md)에만 사용하는 독립 Cargo 예제다.
+운영 세션이나 데이터베이스에 연결하지 않는다. 예제의 셀 정지 물리와 연구용 정책 파일은 운영 권한·안전 검증과 분리한다.
+기존 `cargo run`과 운영 바이너리에는 포함하지 않는다.
+
 ## 전체 로컬 환경 실행 (Docker Compose)
 
 Sibling 저장소가 같은 parent 아래 있고 Infra `.env`의 DB/Redis 설정이 준비되어 있으면:
@@ -113,6 +119,11 @@ identity/content가 일치하지 않으면 motion을 시작하기 전에 실패�
 
 동일 scenario와 seed는 wall clock이나 실행 thread와 무관하게 같은 SHA-256 state digest를 출력한다.
 
+정적 장애물 clearance 검사는 이동 선분과 footprint·clearance·곡률 여유를 포함한
+bounding box의 셀만 순회한다. 셀 경계의 반올림을 고려해 양쪽에 한 셀씩 추가하며,
+기존 선분–셀 거리 판정과 맵 경계 검사는 그대로 유지한다. 물리·안전 tick과 telemetry 주기는 바꾸지 않는다.
+메가 맵을 포함한 전체 순회 방식과의 동등성 검사는 `cargo test --lib safety::tests`로 실행한다.
+
 ```bash
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
@@ -135,7 +146,7 @@ Roll out compatible Core/migration first, then Simulator, then FE.
 
 ## 배터리 및 자동 충전
 
-배터리 소모와 20% 이하 자동 충전을 지원한다. 진행 중인 작업은 완료한 뒤 충전하며 새 일반 작업은 제한한다. Core가 사용 가능한 충전소에 기존 CHARGE Order를 배정하고 Simulator가 100%까지 충전한다. 0%에서는 안전 정지하며 운영자 복구가 필요하다. 충전소가 없거나 점유 중이면 기다리고 재평가한다. 자세한 계약과 제한은 [Live WS 기능 현황](../mapf-rl-docs/LIVE-WS-CAPABILITIES.md#3-배터리-로직)을 참고한다.
+배터리 소모와 30% 이하 자동 충전을 지원한다. 진행 중인 작업은 완료한 뒤 충전하며 새 일반 작업은 제한한다. Core가 사용 가능한 충전소에 기존 CHARGE Order를 배정하고 Simulator가 80%까지 충전한다. 0%에서는 안전 정지하며 운영자 복구가 필요하다. 충전소가 없거나 점유 중이면 기다리고 재평가한다. 자세한 계약과 제한은 [Live WS 기능 현황](../mapf-rl-docs/LIVE-WS-CAPABILITIES.md#3-배터리-로직)을 참고한다.
 
 | 환경변수 | 기본값 | 단위 |
 |---|---|---|
@@ -194,6 +205,25 @@ leader emergency stop, target-change braking, corridor exits/head-on deadlock,
 forecast wait-cycle recovery,
 cancellation/disconnect braking), plus `cargo test traffic --lib` (atomic contention,
 rolling release/extension and FIFO) and `cargo test passage --lib` (rear clearance).
+
+## Live 메가 맵 초기 fleet
+
+Core의 connection 파일에서 map revision과 base robot 시작 셀을 읽는다. 과거 파일은 revision 1,
+시작 셀 (4,2)로 읽는다. 64×40에서도 기존 동적 맵 로딩·fleet claim·안전 커널을 사용한다.
+Mega seed는 base `r-001`과 pending 9대로 시작하며 신규 robot은 기존 Core provisioning API로만 추가한다.
+초기 10대의 readiness·telemetry 및 재시작 복구를 격리 Compose에서 검증한다. 90대 추가 검증은 수행하지 않는다.
+
+## 단일 서버 맵 활성화
+
+Compose의 local map supervisor는 Core 소유 `local-map-control 1.0.0` 계약을 소비한다.
+Supervisor 프로토콜 구현(`scripts/map_worker.py`)은 Core에서 생성·검증하며 Simulator는 DB나 Redis에 접근하지 않는다.
+한 번에 하나의 Rust fleet 프로세스만 실행한다. STOPPING/FAILED 또는 Core 연결 상실 시 child를 종료하고,
+종료 확인 후 STOPPED를 ACK한다. PREPARING에서는 대상 맵의 안전 초기화·session·claim을 확인하고
+child를 일시정지한 뒤 READY를 ACK한다. ACTIVE가 되면 재개한다.
+
+checkpoint·spool은 맵별·활성화 세대별 경로를 사용한다. 같은 세대의 서버 재시작은 복구하지만 새 맵 활성화는
+이전 실행 파일을 재사용하지 않는다. REST·WebSocket에 활성화 세대를 보내 이전 runtime의 입력을 Core가 거부하게 한다.
+Docker 빌드는 노트북 부하를 줄이기 위해 Rust 컴파일 작업 수를 1로 제한한다.
 
 ## License
 
