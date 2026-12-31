@@ -16,9 +16,13 @@ pub struct Profiles {
 
 impl Profiles {
     pub fn warehouse() -> Result<Self, Box<dyn std::error::Error>> {
+        Self::warehouse_at([10, 20, 30, 300])
+    }
+
+    pub fn warehouse_at(limits: [u16; 4]) -> Result<Self, Box<dyn std::error::Error>> {
         Ok(Self {
             turns: std::array::from_fn(|_| vec![0.0]),
-            drive: mapf_rl_simulator::unit_motion::warehouse_drive()?,
+            drive: mapf_rl_simulator::unit_motion::warehouse_drive_with_limits(limits)?,
         })
     }
 

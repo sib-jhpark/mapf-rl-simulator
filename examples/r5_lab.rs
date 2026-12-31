@@ -34,6 +34,8 @@ enum Command {
     },
     ResetWarehouse {
         #[serde(default)]
+        fleet: Option<Vec<world::Vehicle>>,
+        #[serde(default)]
         free: Option<Vec<Cell>>,
         #[serde(default)]
         forbidden: Vec<[Cell; 2]>,
@@ -93,6 +95,7 @@ impl Lab {
     fn handle(&mut self, input: &[u8]) -> Result<Reply, Box<dyn std::error::Error>> {
         match serde_json::from_slice(input)? {
             Command::ResetWarehouse {
+                fleet,
                 free,
                 forbidden,
                 starts,
@@ -102,7 +105,7 @@ impl Lab {
                 if self.warehouse.is_none() {
                     self.warehouse = Some(Profiles::warehouse()?);
                 }
-                let world = if let Some(free) = free {
+                let mut world = if let Some(free) = free {
                     let mut world = World::reset(free, starts, headings)?;
                     world.restrict(forbidden)?;
                     world
@@ -114,6 +117,9 @@ impl Lab {
                     world.restart(starts, headings)?;
                     world
                 };
+                if let Some(fleet) = fleet {
+                    world.configure(fleet)?;
+                }
                 self.use_warehouse = true;
                 let frame = world.initial();
                 self.world = Some(world);

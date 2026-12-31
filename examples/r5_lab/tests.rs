@@ -317,3 +317,49 @@ fn warehouse_motion_is_direction_independent_and_keeps_endpoint_reservations() {
         );
     }
 }
+
+#[test]
+fn warehouse_fleet_enforces_zones_and_speed_until_restart() {
+    let profiles = Profiles::warehouse().unwrap();
+    let cells = (0..4).flat_map(|x| [[x, 0], [x, 1]]).collect();
+    let starts = vec![[0, 0], [1, 0], [2, 0], [3, 0]];
+    let mut world = World::reset(cells, starts.clone(), vec![0; 4]).unwrap();
+    let units = json!([
+        {"bounds":[0,0,3,0],"speed":10},
+        {"bounds":[0,0,3,1],"speed":10},
+        {"bounds":[0,0,3,1],"speed":8},
+        {"bounds":[0,0,3,1],"speed":6}
+    ]);
+    world
+        .configure(serde_json::from_value(units).unwrap())
+        .unwrap();
+    let f = world.step(&[1; 4], &profiles).unwrap();
+    assert_eq!(f.processing[0], "BLOCKED");
+    assert!(f.remaining[1] < f.remaining[2] && f.remaining[2] < f.remaining[3]);
+    world.restart(starts, vec![0; 4]).unwrap();
+    let f = world.step(&[1; 4], &profiles).unwrap();
+    assert_eq!(f.remaining, vec![f.remaining[1]; 4]);
+}
+
+#[test]
+fn warehouse_motion_limits_are_independent() {
+    let profiles = Profiles::warehouse().unwrap();
+    let cells = (0..3).flat_map(|x| [[x, 0], [x, 1]]).collect();
+    let starts = vec![[0, 0], [1, 0], [2, 0]];
+    let mut world = World::reset(cells, starts, vec![0; 3]).unwrap();
+    let units = json!([
+        {"bounds":[0,0,2,1],"speed":10},
+        {"bounds":[0,0,2,1],"speed":10,"dynamics":[5,5,40]},
+        {"bounds":[0,0,2,1],"speed":10,"dynamics":[20,30,10]}
+    ]);
+    world
+        .configure(serde_json::from_value(units).unwrap())
+        .unwrap();
+    let f = world.step(&[1; 3], &profiles).unwrap();
+    assert!(f.remaining[0] < f.remaining[1] && f.remaining[0] < f.remaining[2]);
+    assert!(Profiles::warehouse_at([10, 0, 30, 300]).is_err());
+    for speed in 1..=30 {
+        Profiles::warehouse_at([speed, 20, 30, 300]).unwrap();
+    }
+    Profiles::warehouse_at([1, 1, 1, 1]).unwrap();
+}

@@ -27,7 +27,29 @@ pub struct Frame {
     pub yaw_radians: Vec<f64>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Vehicle {
+    bounds: [i32; 4],
+    speed: u16,
+    dynamics: Option<[u16; 3]>,
+}
+
+impl Vehicle {
+    fn limits(&self) -> [u16; 4] {
+        let [accel, decel, jerk] = self.dynamics.unwrap_or([20, 30, 300]);
+        [self.speed, accel, decel, jerk]
+    }
+
+    fn permits(&self, [x, y]: Cell) -> bool {
+        let [left, bottom, right, top] = self.bounds;
+        (left..=right).contains(&x) && (bottom..=top).contains(&y)
+    }
+}
+
 pub struct World {
+    fleet: Vec<Vehicle>,
+    drives: HashMap<[u16; 4], Profiles>,
     free: HashSet<Cell>,
     forbidden: Traversal,
     robots: Vec<Robot>,
@@ -58,6 +80,8 @@ impl World {
             return Err("duplicate cells in map");
         }
         let mut world = Self {
+            fleet: Vec::new(),
+            drives: HashMap::new(),
             free,
             forbidden: Traversal::default(),
             robots: Vec::new(),
@@ -76,6 +100,7 @@ impl World {
             return Err("need one cardinal heading per robot");
         }
         self.tick = 0;
+        self.fleet.clear();
         self.robots.clear();
         self.robots.extend(
             starts
@@ -84,6 +109,24 @@ impl World {
                 .map(|(cell, heading)| Robot::stopped(cell, heading)),
         );
         self.check_sweeps()
+    }
+
+    pub fn configure(&mut self, fleet: Vec<Vehicle>) -> Result<(), Box<dyn std::error::Error>> {
+        if fleet.len() != self.robots.len() || fleet.len() > 100 {
+            return Err("expected one vehicle per robot".into());
+        }
+        for (unit, robot) in fleet.iter().zip(&self.robots) {
+            if !unit.permits(robot.cell) {
+                return Err("robot outside assigned zone".into());
+            }
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.drives.entry(unit.limits())
+            {
+                entry.insert(Profiles::warehouse_at(unit.limits())?);
+            }
+        }
+        self.fleet = fleet;
+        Ok(())
     }
 
     // Independent of the proposed actions and their scores. A broken invariant
@@ -159,7 +202,13 @@ impl World {
                 let heading = action - 1;
                 let [dx, dy] = DIRECTIONS[heading as usize];
                 let dest = [robot.cell[0] + dx, robot.cell[1] + dy];
-                if !self.free.contains(&dest) || !self.forbidden.permits(robot.cell, dest) {
+                if !self.free.contains(&dest)
+                    || !self.forbidden.permits(robot.cell, dest)
+                    || self
+                        .fleet
+                        .get(index)
+                        .is_some_and(|unit| !unit.permits(dest))
+                {
                     processing[index] = "BLOCKED";
                 } else if self.held.contains(&dest) {
                     processing[index] = "TRAFFIC";
@@ -171,17 +220,21 @@ impl World {
         }
         // Reject every contender for a shared destination. Never break ties
         // with a robot ID. A running move keeps its claim through the last tick.
+        let drive = |i: usize| match self.fleet.get(i) {
+            Some(unit) => &self.drives[&unit.limits()],
+            None => profiles,
+        };
         for (index, dest, heading) in requested.drain(..) {
             if claims[&dest] == 1 {
-                self.robots[index].begin(dest, heading, profiles);
+                self.robots[index].begin(dest, heading, drive(index));
             } else {
                 processing[index] = "TRAFFIC";
             }
         }
         self.sweeps.clear();
-        for robot in &mut self.robots {
+        for (index, robot) in self.robots.iter_mut().enumerate() {
             let start = robot.pose.position;
-            robot.advance(profiles);
+            robot.advance(drive(index));
             if profiles.uses_warehouse() {
                 self.sweeps.push((start, robot.pose.position));
             }
