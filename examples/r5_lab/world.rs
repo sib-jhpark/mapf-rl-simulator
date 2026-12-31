@@ -1,5 +1,6 @@
 //! Offline geometry for 1 m cardinal edges and circular turn envelopes only.
 use super::motion::{Cell, DIRECTIONS, Profiles, Robot};
+use mapf_rl_simulator::traversal::Traversal;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -28,6 +29,7 @@ pub struct Frame {
 
 pub struct World {
     free: HashSet<Cell>,
+    forbidden: Traversal,
     robots: Vec<Robot>,
     held: HashSet<Cell>,
     tick: u64,
@@ -54,6 +56,7 @@ impl World {
             .collect();
         let mut world = Self {
             free,
+            forbidden: Traversal::default(),
             robots,
             held: HashSet::new(),
             tick: 0,
@@ -89,6 +92,17 @@ impl World {
         Ok(())
     }
 
+    pub fn restrict(&mut self, edges: Vec<[Cell; 2]>) -> Result<(), &'static str> {
+        let mut denied = Traversal::default();
+        for [a, b] in edges {
+            if !self.free.contains(&a) || !self.free.contains(&b) || !denied.deny(a, b) {
+                return Err("invalid directed edge");
+            }
+        }
+        self.forbidden = denied;
+        Ok(())
+    }
+
     pub fn initial(&self) -> Frame {
         self.frame(vec!["PASS"; self.robots.len()])
     }
@@ -120,7 +134,7 @@ impl World {
                 let heading = action - 1;
                 let [dx, dy] = DIRECTIONS[heading as usize];
                 let dest = [robot.cell[0] + dx, robot.cell[1] + dy];
-                if !self.free.contains(&dest) {
+                if !self.free.contains(&dest) || !self.forbidden.permits(robot.cell, dest) {
                     processing[index] = "BLOCKED";
                 } else if self.held.contains(&dest) {
                     processing[index] = "TRAFFIC";

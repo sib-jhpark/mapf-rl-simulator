@@ -27,7 +27,12 @@ def run_worker(role, command, environment, key_path):
         signal.signal(signum, shutdown)
 
     def request(body=None):
-        headers = {"X-Runtime-Key": key, "Content-Type": "application/json"}
+        headers = {
+            "X-Edge-Role": role,
+            "X-Edge-Protocol": "1",
+            "X-Runtime-Key": key,
+            "Content-Type": "application/json",
+        }
         req = urllib.request.Request(
             base + ("/ack" if body else ""),
             data=json.dumps(body).encode() if body else None,

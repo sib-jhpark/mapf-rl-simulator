@@ -27,6 +27,8 @@ const LINE_LIMIT: u64 = 16 * 1024 * 1024;
 enum Command {
     Reset {
         free: Vec<Cell>,
+        #[serde(default)]
+        forbidden: Vec<[Cell; 2]>,
         starts: Vec<Cell>,
         headings: Vec<u8>,
     },
@@ -69,10 +71,16 @@ struct Lab {
 impl Lab {
     fn handle(&mut self, input: &[u8]) -> Result<Reply, Box<dyn std::error::Error>> {
         match serde_json::from_slice(input)? {
-            Command::Reset { free, starts, headings } => {
+            Command::Reset {
+                free,
+                starts,
+                headings,
+                forbidden,
+            } => {
                 self.world = None;
                 self.actor = None;
-                let world = World::reset(free, starts, headings)?;
+                let mut world = World::reset(free, starts, headings)?;
+                world.restrict(forbidden)?;
                 let frame = world.initial();
                 self.world = Some(world);
                 Ok(Reply::Frame(frame))

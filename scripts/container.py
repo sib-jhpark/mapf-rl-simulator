@@ -27,15 +27,18 @@ def environment(state=None):
             "MAPF_SIMULATOR_MAP_DIGEST_SHA256": info["mapDigestSha256"],
             "MAPF_SIMULATOR_SPOOL_PATH": "/var/lib/mapf-simulator/spool.json",
             "MAPF_SIMULATOR_CHECKPOINT_PATH": "/var/lib/mapf-simulator/checkpoint.json",
-            "MAPF_SIMULATOR_START_COLUMN": str(
-                info.get("start", {"column": 4})["column"]
-            ),
+            "MAPF_SIMULATOR_START_COLUMN": str(info.get("start", {"column": 4})["column"]),
             "MAPF_SIMULATOR_START_ROW": str(info.get("start", {"row": 2})["row"]),
             "MAPF_SIMULATOR_EXIT_AFTER_COMPLETION": "false",
         }
     )
     if state:
-        directory = Path("/var/lib/mapf-simulator") / kind / str(state["generation"])
+        env["MAPF_EDGE_RULES"] = json.dumps(state.get("edgeRules", []), separators=(",", ":"))
+        directory = (
+            Path("/var/lib/mapf-simulator")
+            / kind
+            / str(state.get("checkpointGeneration", state["generation"]))
+        )
         directory.mkdir(parents=True, exist_ok=True)
         env["MAPF_SIMULATOR_SPOOL_PATH"] = str(directory / "spool.json")
         env["MAPF_SIMULATOR_CHECKPOINT_PATH"] = str(directory / "checkpoint.json")

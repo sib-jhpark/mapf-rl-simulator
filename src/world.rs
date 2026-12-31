@@ -30,6 +30,7 @@ pub struct GridMap {
     origin: WorldPosition,
     resolution: Meters,
     blocked: Vec<bool>,
+    denied: crate::traversal::Traversal,
 }
 
 impl GridMap {
@@ -67,6 +68,7 @@ impl GridMap {
             origin,
             resolution: Meters::new(resolution_meters)?,
             blocked,
+            denied: Default::default(),
         })
     }
 
@@ -109,6 +111,33 @@ impl GridMap {
             (relative_x / self.resolution.get()).floor() as u32,
             (relative_y / self.resolution.get()).floor() as u32,
         ))
+    }
+
+    pub(crate) fn restrict_edges(&mut self, edges: Vec<[u32; 5]>) -> Result<(), MapError> {
+        let mut denied = crate::traversal::Traversal::default();
+        for [x, y, u, v, mode] in edges {
+            let a = GridCell::new(x, y);
+            let b = GridCell::new(u, v);
+            if self.is_blocked(a)?
+                || self.is_blocked(b)?
+                || !(x + 1 == u && y == v || y + 1 == v && x == u)
+                || mode > 2
+            {
+                return Err(MapError::CellOutOfBounds(b));
+            }
+            if mode != 1 {
+                denied.deny([x, y], [u, v]);
+            }
+            if mode != 2 {
+                denied.deny([u, v], [x, y]);
+            }
+        }
+        self.denied = denied;
+        Ok(())
+    }
+
+    pub(crate) fn permits(&self, a: GridCell, b: GridCell) -> bool {
+        self.denied.permits([a.column, a.row], [b.column, b.row])
     }
 
     pub fn is_blocked(&self, cell: GridCell) -> Result<bool, MapError> {
@@ -221,4 +250,15 @@ mod tests {
             Err(MapError::WorldOutOfBounds)
         );
     }
+}
+
+#[test]
+fn one_way_map_permits_wait_and_forward_only() {
+    let mut map = GridMap::new(2, 1, WorldPosition::new(0.0, 0.0).unwrap(), 1.0, []).unwrap();
+    map.restrict_edges(vec![[0, 0, 1, 0, 1]]).unwrap();
+    let a = GridCell::new(0, 0);
+    let b = GridCell::new(1, 0);
+    assert!(map.permits(a, a));
+    assert!(map.permits(a, b));
+    assert!(!map.permits(b, a));
 }

@@ -413,6 +413,15 @@ impl SafetyKernel {
                 return Err(SafetyReason::MapBoundary);
             }
         }
+        let a = map
+            .world_to_grid(start)
+            .map_err(|_| SafetyReason::MapBoundary)?;
+        let b = map
+            .world_to_grid(end)
+            .map_err(|_| SafetyReason::MapBoundary)?;
+        if !map.permits(a, b) {
+            return Err(SafetyReason::MapBoundary);
+        }
         let required_squared = required * required;
         let swept_bounds = (
             start.x_meters().min(end.x_meters()) - required,

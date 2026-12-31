@@ -738,13 +738,19 @@ pub(super) fn build_map(content: &RasterMapContent) -> Result<GridMap, Box<dyn E
                 (index / content.width_cells as usize) as u32,
             )
         });
-    Ok(GridMap::new(
+    let mut map = GridMap::new(
         content.width_cells,
         content.height_cells,
         WorldPosition::new(content.origin.x_meters, content.origin.y_meters)?,
         content.resolution_meters,
         blocked,
-    )?)
+    )?;
+    if let Some(value) = std::env::var_os("MAPF_EDGE_RULES") {
+        map.restrict_edges(serde_json::from_str(
+            value.to_str().ok_or_else(|| invalid("edge rules"))?,
+        )?)?;
+    }
+    Ok(map)
 }
 
 pub(super) fn validate_goal(map: &GridMap, goal: OrderGoal) -> Result<(), Box<dyn Error>> {

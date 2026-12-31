@@ -253,3 +253,14 @@ fn two_equal_static_choices_remain_visible_and_disconnected_cell_is_rejected() {
     input.cell = [0, 0];
     assert_eq!(actor.observe(input).unwrap(), [5, 5, 0, 5, 5, 1, 1, 2, 0, 1, 3, 0]);
 }
+
+#[test]
+fn one_way_rejects_reverse_independently_of_policy() {
+    let profiles = Profiles::new().unwrap();
+    let cells = vec![[0, 0], [1, 0]];
+    let mut world = World::reset(cells.clone(), cells, vec![1, 3]).unwrap();
+    world.restrict(vec![[[0, 0], [1, 0]]]).unwrap();
+    let frame = world.step(&[2, 4], &profiles).unwrap();
+    assert_eq!(frame.processing, ["BLOCKED", "TRAFFIC"]);
+    assert!(world.restrict(vec![[[0, 0], [2, 0]]]).is_err());
+}
