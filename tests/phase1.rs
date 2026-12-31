@@ -9,6 +9,11 @@ use mapf_rl_simulator::types::{
 };
 use mapf_rl_simulator::world::{GridCell, GridMap};
 
+// The digest includes exact f64 bits. The Linux x86-64 reference reproduces
+// the original 4d6626b scenario in both debug and release with Ruckig 0.19.4.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const DEMO_GOLDEN_DIGEST: &str = "762d6c968f1de12fa8dcb66dae8ada4ff68df647348b4a866cb7735060cb5666";
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 const DEMO_GOLDEN_DIGEST: &str = "8f2ac924e61a2f70b78cd1490da4e46f1985aaf96b2310da0d2f8a74cf955a95";
 
 #[test]
