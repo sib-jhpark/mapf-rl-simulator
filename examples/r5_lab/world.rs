@@ -32,16 +32,24 @@ pub struct World {
     forbidden: Traversal,
     robots: Vec<Robot>,
     held: HashSet<Cell>,
+    claims: HashMap<Cell, usize>,
+    requested: Vec<(usize, Cell, u8)>,
+    sweeps: Vec<([f64; 2], [f64; 2])>,
     tick: u64,
 }
 
 impl World {
-    pub fn reset(free: Vec<Cell>, starts: Vec<Cell>, headings: Vec<u8>) -> Result<Self, &'static str> {
-        if starts.is_empty() || starts.len() != headings.len() || headings.iter().any(|h| *h > 3) {
-            return Err("need one cardinal heading per robot");
-        }
+    pub fn reset(
+        free: Vec<Cell>,
+        starts: Vec<Cell>,
+        headings: Vec<u8>,
+    ) -> Result<Self, &'static str> {
         // Leave room to compute the adjacent cell even at the map boundary.
-        if free.iter().flatten().any(|&x| x == i32::MIN || x == i32::MAX) {
+        if free
+            .iter()
+            .flatten()
+            .any(|&x| x == i32::MIN || x == i32::MAX)
+        {
             return Err("cell coordinate out of range");
         }
         let count = free.len();
@@ -49,20 +57,33 @@ impl World {
         if free.len() != count {
             return Err("duplicate cells in map");
         }
-        let robots = starts
-            .into_iter()
-            .zip(headings)
-            .map(|(cell, heading)| Robot::stopped(cell, heading))
-            .collect();
         let mut world = Self {
             free,
             forbidden: Traversal::default(),
-            robots,
+            robots: Vec::new(),
             held: HashSet::new(),
+            claims: HashMap::new(),
+            requested: Vec::new(),
+            sweeps: Vec::new(),
             tick: 0,
         };
-        world.check_sweeps()?;
+        world.restart(starts, headings)?;
         Ok(world)
+    }
+
+    pub fn restart(&mut self, starts: Vec<Cell>, headings: Vec<u8>) -> Result<(), &'static str> {
+        if starts.is_empty() || starts.len() != headings.len() || headings.iter().any(|h| *h > 3) {
+            return Err("need one cardinal heading per robot");
+        }
+        self.tick = 0;
+        self.robots.clear();
+        self.robots.extend(
+            starts
+                .into_iter()
+                .zip(headings)
+                .map(|(cell, heading)| Robot::stopped(cell, heading)),
+        );
+        self.check_sweeps()
     }
 
     // Independent of the proposed actions and their scores. A broken invariant
@@ -72,8 +93,10 @@ impl World {
         for robot in &self.robots {
             let from = robot.cell;
             let to = robot.target;
-            if !self.free.contains(&from) || !self.free.contains(&to)
-                || !self.held.insert(from) || (from != to && !self.held.insert(to))
+            if !self.free.contains(&from)
+                || !self.free.contains(&to)
+                || !self.held.insert(from)
+                || (from != to && !self.held.insert(to))
             {
                 return Err("unsafe or overlapping occupied cells");
             }
@@ -124,9 +147,11 @@ impl World {
             return Err("need one action in 0..=4 per robot");
         }
         let next_tick = self.tick.checked_add(1).ok_or("tick overflow")?;
-        let mut claims = HashMap::<Cell, usize>::new();
+        self.claims.clear();
+        let claims = &mut self.claims;
         let mut processing = vec!["PASS"; actions.len()];
-        let mut requested = Vec::new();
+        self.requested.clear();
+        let requested = &mut self.requested;
         for (index, (robot, &action)) in self.robots.iter().zip(actions).enumerate() {
             if robot.pose.remaining > 0 {
                 processing[index] = "BUSY";
@@ -146,16 +171,22 @@ impl World {
         }
         // Reject every contender for a shared destination. Never break ties
         // with a robot ID. A running move keeps its claim through the last tick.
-        for (index, dest, heading) in requested {
+        for (index, dest, heading) in requested.drain(..) {
             if claims[&dest] == 1 {
                 self.robots[index].begin(dest, heading, profiles);
             } else {
                 processing[index] = "TRAFFIC";
             }
         }
+        self.sweeps.clear();
         for robot in &mut self.robots {
+            let start = robot.pose.position;
             robot.advance(profiles);
+            if profiles.uses_warehouse() {
+                self.sweeps.push((start, robot.pose.position));
+            }
         }
+        mapf_rl_simulator::fleet::check_warehouse_sweeps(&mut self.sweeps)?;
         self.check_sweeps()?;
         self.tick = next_tick;
         Ok(self.frame(processing))

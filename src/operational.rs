@@ -745,7 +745,9 @@ pub(super) fn build_map(content: &RasterMapContent) -> Result<GridMap, Box<dyn E
         content.resolution_meters,
         blocked,
     )?;
-    if let Some(value) = std::env::var_os("MAPF_EDGE_RULES") {
+    if let Some(path) = std::env::var_os("MAPF_EDGE_RULES_FILE") {
+        map.restrict_edges(serde_json::from_slice(&std::fs::read(path)?)?)?;
+    } else if let Some(value) = std::env::var_os("MAPF_EDGE_RULES") {
         map.restrict_edges(serde_json::from_str(
             value.to_str().ok_or_else(|| invalid("edge rules"))?,
         )?)?;

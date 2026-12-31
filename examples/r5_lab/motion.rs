@@ -15,6 +15,17 @@ pub struct Profiles {
 }
 
 impl Profiles {
+    pub fn warehouse() -> Result<Self, Box<dyn std::error::Error>> {
+        Ok(Self {
+            turns: std::array::from_fn(|_| vec![0.0]),
+            drive: mapf_rl_simulator::unit_motion::warehouse_drive()?,
+        })
+    }
+
+    pub fn uses_warehouse(&self) -> bool {
+        self.turns[1].len() == 1
+    }
+
     pub fn new() -> Result<Self, &'static str> {
         Ok(Self {
             turns: [

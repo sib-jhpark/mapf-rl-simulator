@@ -34,3 +34,4 @@ pub mod fleet_operational;
 pub mod telemetry;
 pub mod traffic;
 pub mod traversal;
+pub mod unit_motion;

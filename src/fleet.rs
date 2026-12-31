@@ -9,6 +9,7 @@ use crate::types::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+pub const WAREHOUSE_SEPARATION: f64 = 0.5;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecoveryReason {
@@ -41,6 +42,10 @@ pub struct FleetConfig {
 }
 
 impl FleetConfig {
+    pub fn warehouse() -> Result<Self, ValidationError> {
+        Self::new(WAREHOUSE_SEPARATION, 50)
+    }
+
     pub fn new(
         minimum_center_separation_meters: f64,
         deadlock_ticks: u32,
@@ -83,7 +88,10 @@ impl<C: MonotonicClock + Clone> MultiRobotEngine<C> {
         config: FleetConfig,
     ) -> Result<Self, FleetError> {
         let mut ordered = BTreeMap::new();
-        for engine in robots {
+        for mut engine in robots {
+            if let Some(first) = ordered.values().next() {
+                engine.share_identical_map(first);
+            }
             let id = engine.robot_id().clone();
             if ordered.insert(id, engine).is_some() {
                 return Err(FleetError::DuplicateRobot);
@@ -590,7 +598,7 @@ impl<C: MonotonicClock + Clone> MultiRobotEngine<C> {
     }
 
     /// Called between fleet ticks, before the new robot receives motion authority.
-    pub fn insert(&mut self, engine: SimulationEngine<C>) -> Result<(), FleetError> {
+    pub fn insert(&mut self, mut engine: SimulationEngine<C>) -> Result<(), FleetError> {
         let id = engine.robot_id().clone();
         if self.robots.contains_key(&id) {
             return Err(FleetError::DuplicateRobot);
@@ -623,6 +631,9 @@ impl<C: MonotonicClock + Clone> MultiRobotEngine<C> {
         .is_empty()
         {
             return Err(FleetError::CollisionInvariant);
+        }
+        if let Some(first) = self.robots.values().next() {
+            engine.share_identical_map(first);
         }
         self.robots.insert(id, engine);
         Ok(())
@@ -691,7 +702,11 @@ impl<C: MonotonicClock + Clone> MultiRobotEngine<C> {
             });
         }
 
-        let mut next = self.preview(&actions, targets, false)?;
+        let mut next = if recovery.is_none() {
+            initial
+        } else {
+            self.preview(&actions, targets, false)?
+        };
         let remaining = conflicting_pairs(
             &self.robots,
             &next,
@@ -836,52 +851,108 @@ fn conflicting_pairs<C: MonotonicClock + Clone>(
     required: f64,
     prediction: Option<MotionPrediction<'_>>,
 ) -> Vec<(RobotId, RobotId)> {
-    let ids: Vec<_> = current.keys().collect();
-    let mut conflicts = Vec::new();
-    let mut forecasts = BTreeMap::new();
-    for (index, left) in ids.iter().enumerate() {
-        for right in ids.iter().skip(index + 1) {
-            let transition_distance = simultaneous_segment_distance_squared(
-                current[*left].state(),
-                next[*left].1.state,
-                current[*right].state(),
-                next[*right].1.state,
-            );
-            let predicted_distance = if let Some(MotionPrediction { actions, targets }) = prediction
-            {
-                let straight = constant_velocity_distance_squared(
-                    next[*left].1.state,
-                    next[*right].1.state,
-                    2.0,
+    // Sweep closed bounds of both paths used by the narrow phase. Include
+    // straight extrapolation for mixed fleets, even when another pair uses
+    // the controller forecast. A failed forecast must still conflict.
+    let targets = prediction.as_ref().is_some_and(|p| !p.targets.is_empty());
+    let mut paths = Vec::with_capacity(current.len());
+    for (id, engine) in current {
+        let (future, record) = &next[id];
+        let state = record.state;
+        let mut bounds = Bounds::new(engine.state());
+        bounds.include(state.position().x_meters(), state.position().y_meters());
+        let mut forecast = None;
+        let mut targeted = false;
+        if let Some(p) = &prediction {
+            targeted = p.targets.contains_key(id);
+            if !targeted {
+                bounds.include(
+                    state.position().x_meters() + 2.0 * state.velocity().x_mps(),
+                    state.position().y_meters() + 2.0 * state.velocity().y_mps(),
                 );
-                if targets.contains_key(*left) || targets.contains_key(*right) {
-                    for id in [*left, *right] {
-                        forecasts.entry(id).or_insert_with(|| {
-                            targeted_prediction(
-                                &next[id].0,
-                                actions.get(id).copied().unwrap_or(0),
-                                targets.get(id).copied(),
-                            )
-                        });
+            }
+            if targets && current.len() > 1 {
+                forecast = targeted_prediction(
+                    future,
+                    p.actions.get(id).copied().unwrap_or(0),
+                    p.targets.get(id).copied(),
+                );
+                if let Some(states) = &forecast {
+                    for sample in states {
+                        bounds.include(sample.position().x_meters(), sample.position().y_meters());
                     }
-                    targeted_prediction_distance_squared(
-                        forecasts[*left].as_deref(),
-                        forecasts[*right].as_deref(),
-                    )
                 } else {
-                    straight
+                    bounds = Bounds::all();
                 }
+            }
+        }
+        paths.push((bounds, id, engine.state(), state, forecast, targeted));
+    }
+    paths.sort_unstable_by(|a, b| a.0.min_x.total_cmp(&b.0.min_x));
+    let mut conflicts = Vec::new();
+    let clearance = required + SAFETY_EPSILON_METERS;
+    for (i, (left, l, a, b, lf, lt)) in paths.iter().enumerate() {
+        for (right, r, c, d, rf, rt) in &paths[i + 1..] {
+            if right.min_x - left.max_x > clearance {
+                break;
+            }
+            if right.min_y - left.max_y > clearance || left.min_y - right.max_y > clearance {
+                continue;
+            }
+            let transition = simultaneous_segment_distance_squared(*a, *b, *c, *d);
+            let predicted = if *lt || *rt {
+                targeted_prediction_distance_squared(lf.as_deref(), rf.as_deref())
+            } else if prediction.is_some() {
+                constant_velocity_distance_squared(*b, *d, 2.0)
             } else {
                 f64::INFINITY
             };
-            if transition_distance.min(predicted_distance)
-                < (required + SAFETY_EPSILON_METERS).powi(2)
-            {
-                conflicts.push(((*left).clone(), (*right).clone()));
+            if transition.min(predicted) < clearance.powi(2) {
+                let (a, b) = if l < r { (l, r) } else { (r, l) };
+                conflicts.push(((*a).clone(), (*b).clone()));
             }
         }
     }
+    // Keep the same deterministic yield order as the exhaustive kernel.
+    conflicts.sort_unstable();
     conflicts
+}
+
+struct Bounds {
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+}
+impl Bounds {
+    fn new(state: RobotState) -> Self {
+        let x = state.position().x_meters();
+        let y = state.position().y_meters();
+        Self {
+            min_x: x,
+            max_x: x,
+            min_y: y,
+            max_y: y,
+        }
+    }
+    fn all() -> Self {
+        Self {
+            min_x: f64::NEG_INFINITY,
+            min_y: f64::NEG_INFINITY,
+            max_x: f64::INFINITY,
+            max_y: f64::INFINITY,
+        }
+    }
+    fn include(&mut self, x: f64, y: f64) {
+        if !x.is_finite() || !y.is_finite() {
+            *self = Self::all();
+            return;
+        }
+        self.min_x = self.min_x.min(x);
+        self.max_x = self.max_x.max(x);
+        self.min_y = self.min_y.min(y);
+        self.max_y = self.max_y.max(y);
+    }
 }
 
 /// Conservative swept-cell envelope including footprint and interpolation error.
@@ -994,13 +1065,7 @@ fn targeted_prediction<C: MonotonicClock + Clone>(
     action: i32,
     target: Option<MotionTarget>,
 ) -> Option<Vec<RobotState>> {
-    let mut engine = engine.clone();
-    let mut states = Vec::with_capacity(21);
-    states.push(engine.state());
-    for _ in 0..20 {
-        states.push(engine.step_with_target(action, target).ok()?.state);
-    }
-    Some(states)
+    engine.predict(action, target)
 }
 
 fn targeted_prediction_distance_squared(
@@ -1043,12 +1108,16 @@ fn simultaneous_segment_distance_squared(
     right_start: RobotState,
     right_end: RobotState,
 ) -> f64 {
-    let relative_start_x = left_start.position().x_meters() - right_start.position().x_meters();
-    let relative_start_y = left_start.position().y_meters() - right_start.position().y_meters();
-    let relative_delta_x = (left_end.position().x_meters() - left_start.position().x_meters())
-        - (right_end.position().x_meters() - right_start.position().x_meters());
-    let relative_delta_y = (left_end.position().y_meters() - left_start.position().y_meters())
-        - (right_end.position().y_meters() - right_start.position().y_meters());
+    let xy = |s: RobotState| [s.position().x_meters(), s.position().y_meters()];
+    swept_distance_squared(xy(left_start), xy(left_end), xy(right_start), xy(right_end))
+}
+
+/// Minimum simultaneous separation over one physical tick.
+pub fn swept_distance_squared(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> f64 {
+    let relative_start_x = a[0] - c[0];
+    let relative_start_y = a[1] - c[1];
+    let relative_delta_x = (b[0] - a[0]) - (d[0] - c[0]);
+    let relative_delta_y = (b[1] - a[1]) - (d[1] - c[1]);
     let denominator = relative_delta_x.powi(2) + relative_delta_y.powi(2);
     let time = if denominator == 0.0 {
         0.0
@@ -1178,9 +1247,48 @@ impl fmt::Display for FleetError {
 
 impl std::error::Error for FleetError {}
 
+/// Check an offline fleet with the same physical clearance as live robots.
+/// Endpoint reservations are an additional constraint of the discrete policy.
+pub fn check_warehouse_sweeps(sweeps: &mut [([f64; 2], [f64; 2])]) -> Result<(), &'static str> {
+    // Invalid endpoints must fail even for a lone robot or a pruned pair.
+    if sweeps
+        .iter()
+        .any(|(a, b)| a.iter().chain(b).any(|v| !v.is_finite()))
+    {
+        return Err("non-finite fleet trajectory");
+    }
+    let limit = WAREHOUSE_SEPARATION + SAFETY_EPSILON_METERS;
+    sweeps.sort_unstable_by(|(a, b), (c, d)| a[0].min(b[0]).total_cmp(&c[0].min(d[0])));
+    for (i, &(a, b)) in sweeps.iter().enumerate() {
+        for &(c, d) in &sweeps[i + 1..] {
+            if c[0].min(d[0]) - a[0].max(b[0]) > limit {
+                break;
+            }
+            if a[1].min(b[1]) - c[1].max(d[1]) > limit || c[1].min(d[1]) - a[1].max(b[1]) > limit {
+                continue;
+            }
+            let distance = swept_distance_squared(a, b, c, d);
+            if !distance.is_finite() || distance < limit.powi(2) {
+                return Err("unsafe fleet separation");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod passage_tests {
     use super::*;
+
+    #[test]
+    fn invalid_sweeps_fail_before_pair_pruning() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let invalid = ([100.0, 100.0], [100.0, value]);
+            assert!(check_warehouse_sweeps(&mut [invalid]).is_err());
+            assert!(check_warehouse_sweeps(&mut [([0.0; 2], [1.0; 2]), invalid]).is_err());
+        }
+    }
+
     #[test]
     fn stationary_braking_resources_match_observed_footprint() {
         use crate::simulation::{EngineConfig, ManualMonotonicClock};
@@ -1338,5 +1446,69 @@ mod passage_tests {
         let cleared = WorldPosition::new(2.26, 3.5).unwrap();
         assert!(!passage_segment_resources(&map, cleared, cleared, 0.25).contains(&(1, 3)));
         assert!(passage_segment_resources(&map, cleared, cleared, 0.25).contains(&(2, 3)));
+    }
+}
+#[cfg(test)]
+mod performance {
+    use super::*;
+    use crate::simulation::{EngineConfig, ManualMonotonicClock};
+    use crate::types::{Acceleration, Velocity};
+    #[test]
+    #[ignore = "release benchmark"]
+    fn moving_fleet() {
+        for n in [10, 50, 100, 500, 1000] {
+            let map = crate::world::GridMap::new(
+                128,
+                128,
+                WorldPosition::new(0.0, 0.0).unwrap(),
+                1.0,
+                [],
+            )
+            .unwrap();
+            let mut actions = BTreeMap::new();
+            let mut targets = BTreeMap::new();
+            let mut robots = vec![];
+            for i in 0..n {
+                let id = RobotId::new(format!("r{i:04}")).unwrap();
+                let x = 1.5 + f64::from(i % 16) * 8.;
+                let y = 1.5 + f64::from(i / 16) * 2.;
+                let engine = SimulationEngine::new(
+                    ManualMonotonicClock::default(),
+                    id.clone(),
+                    map.clone(),
+                    RobotState::new(
+                        WorldPosition::new(x, y).unwrap(),
+                        Velocity::ZERO,
+                        Acceleration::ZERO,
+                        0.,
+                    )
+                    .unwrap(),
+                    EngineConfig {
+                        motion_limits: crate::motion::MotionLimits::new(1., 2., 3., 6., 30., 60.)
+                            .unwrap(),
+                        safety: crate::safety::SafetyConfig::new(0.2, 0.05).unwrap(),
+                        sensor: crate::sensing::SensorConfig::new(0., 0).unwrap(),
+                    },
+                    7,
+                    &[],
+                )
+                .unwrap();
+                actions.insert(id.clone(), 2);
+                targets.insert(id, WorldPosition::new(x + 5., y).unwrap().into());
+                robots.push(engine);
+            }
+            let mut fleet =
+                MultiRobotEngine::new(robots, FleetConfig::new(0.5, 50).unwrap()).unwrap();
+            let allowed = actions.keys().cloned().collect();
+            let mut times = vec![];
+            for _ in 0..20 {
+                let start = std::time::Instant::now();
+                let step = fleet.step_authorized(&actions, &targets, &allowed).unwrap();
+                assert!(step.recovery.is_none());
+                times.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+            times.sort_by(f64::total_cmp);
+            println!("fleet={n} p50={:.3} p95={:.3} ms", times[9], times[18]);
+        }
     }
 }

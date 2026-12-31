@@ -10,7 +10,7 @@ use crate::types::{
 use crate::world::GridMap;
 use std::fmt;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -57,6 +57,16 @@ pub struct EngineConfig {
     pub sensor: SensorConfig,
 }
 
+impl EngineConfig {
+    pub fn warehouse() -> Result<Self, ValidationError> {
+        Ok(Self {
+            motion_limits: MotionLimits::new(1.0, 2.0, 3.0, 6.0, 30.0, 60.0)?,
+            safety: crate::safety::SafetyConfig::new(0.2, 0.05)?,
+            sensor: SensorConfig::new(0.0, 0)?,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepRecord {
     pub tick: ControlTick,
@@ -72,11 +82,20 @@ pub struct StepRecord {
     pub applied_faults: Vec<ScheduledFault>,
 }
 
+struct Forecast {
+    tick: ControlTick,
+    limits: MotionLimits,
+    emergency: bool,
+    action: i32,
+    target: Option<MotionTarget>,
+    samples: Vec<RobotState>,
+}
+
 #[derive(Clone)]
 pub struct SimulationEngine<C> {
     clock: C,
     robot_id: RobotId,
-    map: GridMap,
+    map: Arc<GridMap>,
     state: RobotState,
     tick: ControlTick,
     simulation_time: SimulationTimeMs,
@@ -84,6 +103,7 @@ pub struct SimulationEngine<C> {
     safety: SafetyKernel,
     sensor: SeededSensor,
     faults: FaultInjector,
+    forecast: Option<Arc<Mutex<Option<Forecast>>>>,
     emergency_stop_latched: bool,
 }
 
@@ -91,12 +111,13 @@ impl<C: MonotonicClock> SimulationEngine<C> {
     pub fn new(
         clock: C,
         robot_id: RobotId,
-        map: GridMap,
+        map: impl Into<Arc<GridMap>>,
         initial_state: RobotState,
         config: EngineConfig,
         master_seed: u64,
         fault_specs: &[FaultSpec],
     ) -> Result<Self, EngineError> {
+        let map = map.into();
         let safety = SafetyKernel::new(config.safety);
         if !safety.state_is_clear(&map, initial_state) {
             return Err(EngineError::UnsafeInitialState);
@@ -120,6 +141,7 @@ impl<C: MonotonicClock> SimulationEngine<C> {
             safety,
             sensor,
             faults,
+            forecast: fault_specs.is_empty().then(|| Arc::new(Mutex::new(None))),
             emergency_stop_latched: false,
         })
     }
@@ -146,7 +168,13 @@ impl<C: MonotonicClock> SimulationEngine<C> {
         self.state
     }
 
-    pub const fn map(&self) -> &GridMap {
+    pub(crate) fn share_identical_map(&mut self, other: &Self) {
+        if !std::sync::Arc::ptr_eq(&self.map, &other.map) && self.map == other.map {
+            self.map = other.map.clone();
+        }
+    }
+
+    pub fn map(&self) -> &GridMap {
         &self.map
     }
 
@@ -219,6 +247,55 @@ impl<C: MonotonicClock> SimulationEngine<C> {
     /// next robot state. Mutable access is the engine's single-writer boundary.
     pub fn step(&mut self, raw_action_index: i32) -> Result<StepRecord, EngineError> {
         self.step_with_target(raw_action_index, None)
+    }
+
+    // A preview never commits to the real engine. With no scheduled faults
+    // the physical path depends only on the exact state, limits, latch and
+    // command. The immutable map and safety settings belong to this engine.
+    pub(crate) fn predict(
+        &self,
+        action: i32,
+        target: Option<MotionTarget>,
+    ) -> Option<Vec<RobotState>>
+    where
+        C: Clone,
+    {
+        let mut preview = self.clone();
+        let mut samples = Vec::with_capacity(21);
+        samples.push(self.state);
+        let mut cache = self.forecast.as_ref().and_then(|slot| slot.lock().ok());
+        if let Some(previous) = cache.as_deref().and_then(Option::as_ref)
+            && previous.limits == self.config.motion_limits
+            && previous.emergency == self.emergency_stop_latched
+            && previous.action == action
+            && previous.target == target
+            && let Some(offset @ 0..=1) = self.tick.get().checked_sub(previous.tick.get())
+            && previous.samples[offset as usize] == self.state
+        {
+            if offset == 0 {
+                return Some(previous.samples.clone());
+            }
+            samples.extend_from_slice(&previous.samples[2..]);
+            preview.state = *samples.last()?;
+            for _ in 1..samples.len() {
+                preview.tick = preview.tick.checked_next().ok()?;
+                preview.simulation_time = preview.simulation_time.checked_add_tick().ok()?;
+            }
+        }
+        while samples.len() < 21 {
+            samples.push(preview.step_with_target(action, target).ok()?.state);
+        }
+        if let Some(slot) = cache.as_deref_mut() {
+            *slot = Some(Forecast {
+                tick: self.tick,
+                limits: self.config.motion_limits,
+                emergency: self.emergency_stop_latched,
+                action,
+                target,
+                samples: samples.clone(),
+            });
+        }
+        Some(samples)
     }
 
     pub(crate) fn step_with_target(
@@ -553,5 +630,49 @@ mod tests {
         }
         assert!(engine.apply_motion_limits(updated).unwrap());
         assert_eq!(engine.motion_limits(), updated);
+    }
+}
+
+#[cfg(test)]
+mod forecast_tests {
+    use super::*;
+    use crate::types::{Acceleration, Velocity, WorldPosition};
+    #[test]
+    fn rolling_prediction_matches_fresh_simulation_across_stops_and_changes() {
+        let map = GridMap::new(32, 4, WorldPosition::new(0., 0.).unwrap(), 1., []).unwrap();
+        let mut engine = SimulationEngine::new(
+            ManualMonotonicClock::default(),
+            RobotId::new("r1").unwrap(),
+            map,
+            RobotState::new(
+                WorldPosition::new(2.5, 1.5).unwrap(),
+                Velocity::ZERO,
+                Acceleration::ZERO,
+                0.,
+            )
+            .unwrap(),
+            EngineConfig::warehouse().unwrap(),
+            1,
+            &[],
+        )
+        .unwrap();
+        for tick in 0..65 {
+            if tick == 50 {
+                engine.latch_emergency_stop();
+            }
+            let action = if (20..31).contains(&tick) { 0 } else { 2 };
+            let target = Some(
+                WorldPosition::new(if tick < 17 { 8.5 } else { 10.5 }, 1.5)
+                    .unwrap()
+                    .into(),
+            );
+            let mut reference = engine.clone();
+            reference.forecast = None;
+            let expected = reference.predict(action, target);
+            assert!(expected.is_some());
+            assert_eq!(engine.predict(action, target), expected);
+            assert_eq!(engine.predict(action, target), expected);
+            engine.step_with_target(action, target).unwrap();
+        }
     }
 }

@@ -1,3 +1,4 @@
+use mapf_rl_simulator::contracts::battery_generated::CHARGE_TARGET_PERCENT;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
@@ -147,10 +148,19 @@ async fn run_scenario(
         )
         .env(
             "MAPF_SIMULATOR_INITIAL_BATTERY_PERCENT",
-            if battery == BatteryScenario::Normal {
-                "99"
-            } else {
-                "21"
+            match battery {
+                BatteryScenario::Normal => "99".to_owned(),
+                _ => {
+                    // Admit the first order, then cross the threshold during its 2 m drive.
+                    let policy: serde_json::Value = serde_json::from_str(include_str!(
+                        "../../mapf-rl-core/packages/contracts/schemas/battery-policy.schema.json"
+                    ))
+                    .unwrap();
+                    let low = policy["properties"]["lowBatteryPercent"]["default"]
+                        .as_f64()
+                        .unwrap();
+                    (low + 1.0).to_string()
+                }
             },
         )
         .env(
@@ -483,15 +493,33 @@ async fn run_scenario(
                     serde_json::from_slice(&fs::read(temp.path().join("checkpoint.json")).unwrap())
                         .unwrap();
                 let station = &checkpoint["body"]["checkpoint"]["stationStates"]["robot-1"];
-                assert!(station["batteryPercent"].as_f64().unwrap() > 99.99);
-                assert_eq!(station["phase"], "COMPLETED");
-                let orders = snapshot["entities"]
+                let percent = station["batteryPercent"].as_f64().unwrap();
+                assert!((CHARGE_TARGET_PERCENT - 0.01..=CHARGE_TARGET_PERCENT).contains(&percent));
+                let orders: Vec<_> = snapshot["entities"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .filter(|e| e["entityType"] == "ORDER")
-                    .count();
-                assert_eq!(orders, 2);
+                    .map(|e| &e["data"]["assignments"][0])
+                    .collect();
+                // The scheduler can already have dispatched the move off the charger.
+                assert_eq!(
+                    orders
+                        .iter()
+                        .filter(|a| a["arrivalAction"] == "CHARGE")
+                        .count(),
+                    1
+                );
+                assert_eq!(orders.iter().filter(|a| a["goalColumn"] == 3).count(), 1);
+                if orders.len() == 3 {
+                    assert!(
+                        orders
+                            .iter()
+                            .any(|a| a["goalColumn"] == 2 && a["goalRow"] == 3)
+                    );
+                } else {
+                    assert_eq!(orders.len(), 2);
+                }
                 break;
             }
             assert!(

@@ -8,14 +8,11 @@ use crate::contracts::provisioning_generated::{
 use crate::controller::BaselineController;
 use crate::core_client::{ApiKey, CoreClient, CoreClientConfig};
 use crate::fleet::{FleetConfig, FleetStep, MultiRobotEngine, RecoveryReason};
-use crate::motion::MotionLimits;
 use crate::operational::*;
 use crate::plan::{PlanCoordinator, PlanRevision, PlanTarget};
 use crate::protocol::{CommandDisposition, EventSeverity, OrderPhase, PoseReport};
 use crate::route::{action_toward_position, motion_target_for_route};
 use crate::runtime::{IncidentReport, Phase2Runtime, RuntimeEvent};
-use crate::safety::SafetyConfig;
-use crate::sensing::SensorConfig;
 use crate::session::CoreSession;
 use crate::simulation::{EngineConfig, ManualMonotonicClock, SimulationEngine};
 use crate::spool::{AppliedOrder, DurableSpool};
@@ -134,26 +131,24 @@ impl RobotRuntime {
         if map.is_blocked(config.start)? {
             return Err(invalid("configured start cell is blocked").into());
         }
+        let mut profile = EngineConfig::warehouse()?;
+        if let Some(saved) =
+            recovered.and_then(|checkpoint| checkpoint.motion_profiles.get(&config.robot_id))
+        {
+            profile.motion_limits = saved.motion_limits()?;
+        }
         let engine = SimulationEngine::new(
             ManualMonotonicClock::default(),
             RobotId::new(config.robot_id.clone())?,
             map,
             RobotState::new(initial_position, Velocity::ZERO, Acceleration::ZERO, 0.0)?,
-            EngineConfig {
-                motion_limits: recovered
-                    .and_then(|checkpoint| checkpoint.motion_profiles.get(&config.robot_id))
-                    .map(|profile| profile.motion_limits())
-                    .transpose()?
-                    .unwrap_or(MotionLimits::new(1.0, 2.0, 3.0, 6.0, 30.0, 60.0)?),
-                safety: SafetyConfig::new(0.2, 0.05)?,
-                sensor: SensorConfig::new(0.0, 0)?,
-            },
+            profile,
             config.master_seed,
             &[],
         )?;
 
         let robot_id = RobotId::new(config.robot_id.clone())?;
-        let mut fleet = Fleet::new([engine], FleetConfig::new(0.5, 50)?)?;
+        let mut fleet = Fleet::new([engine], FleetConfig::warehouse()?)?;
         let store = CheckpointStore::new(&config.checkpoint_path)?;
         let mut station = crate::station::StationState {
             battery_percent: config.initial_battery_percent,
@@ -1166,7 +1161,7 @@ async fn run_fleet(
         initial_removals,
     } = startup;
     let (robot, engine) = RobotRuntime::initialize(base.clone(), recovered.as_ref()).await?;
-    let mut fleet = Fleet::new([engine], FleetConfig::new(0.5, 50)?)?;
+    let mut fleet = Fleet::new([engine], FleetConfig::warehouse()?)?;
     let mut robots = BTreeMap::from([(RobotId::new(base.robot_id.clone())?, robot)]);
     add_claims(
         &base,

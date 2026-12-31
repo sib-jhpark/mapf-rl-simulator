@@ -20,7 +20,7 @@ pub enum StationPhase {
 pub const TELEMETRY_VERSION: &str = "1.0.0";
 pub const CONTRACT_VERSION: &str = "1.0.0";
 pub const CONTRACT_TREE_SHA256: &str =
-    "a315c92282b545bfcb4209bfa3de8befdda4e653750d84667c8e6a26ac483ec1";
+    "48bb1b963bc1ea7d085f1c79fafaa49f3d2a84abb834d4ed66e61105af74df78";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WsMessageType {

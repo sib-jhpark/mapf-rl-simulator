@@ -15,6 +15,8 @@ pub struct CreateRobotRequest {
     pub request_id: String,
     pub map: ProvisioningMap,
     pub start: StartCell,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub robot_model: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

@@ -58,8 +58,14 @@ fn same_target_and_edge_swap_reject_every_contender() {
     assert_eq!(frame.cells, starts);
     let pair = vec![[0, 0], [1, 0]];
     let mut world = World::reset(pair.clone(), pair, vec![1, 3]).unwrap();
-    assert_eq!(world.step(&[2, 4], &profiles).unwrap().processing, ["TRAFFIC"; 2]);
-    assert_eq!(world.step(&[1, 0], &profiles).unwrap().processing, ["BLOCKED", "PASS"]);
+    assert_eq!(
+        world.step(&[2, 4], &profiles).unwrap().processing,
+        ["TRAFFIC"; 2]
+    );
+    assert_eq!(
+        world.step(&[1, 0], &profiles).unwrap().processing,
+        ["BLOCKED", "PASS"]
+    );
 }
 
 #[test]
@@ -87,6 +93,8 @@ fn malformed_commands_and_overlapping_starts_are_rejected() {
     let mut lab = Lab {
         profiles: Profiles::new().unwrap(),
         world: None,
+        use_warehouse: false,
+        warehouse: None,
         actor: None,
         policy: None,
     };
@@ -132,11 +140,20 @@ fn table_probe_checks_both_digests_and_does_not_fall_back_on_a_tie() {
     let mut state = [0; 12];
     assert_eq!(policy.lookup(state).unwrap(), ([0.; 5], "primary"));
     state[0] = 8;
-    assert_eq!(policy.lookup(state).unwrap(), ([4., 2., 0., 2., 0.], "secondary"));
+    assert_eq!(
+        policy.lookup(state).unwrap(),
+        ([4., 2., 0., 2., 0.], "secondary")
+    );
     state[11] = 1;
-    assert_eq!(policy.lookup(state).unwrap(), ([4., 0., 0., 0., 0.], "missing"));
+    assert_eq!(
+        policy.lookup(state).unwrap(),
+        ([4., 0., 0., 0., 0.], "missing")
+    );
     let open = [8, 8, 1, 5, 7, 1, 1, 0, 0, 0, 3, 0];
-    assert_eq!(policy.lookup(open).unwrap(), ([2., 3., 3., 0., 0.], "missing"));
+    assert_eq!(
+        policy.lookup(open).unwrap(),
+        ([2., 3., 3., 0., 0.], "missing")
+    );
     state[11] = 3;
     assert!(policy.lookup(state).is_err());
     data[0] = 1;
@@ -164,10 +181,16 @@ fn decide_ranks_all_five_without_world_and_keeps_first_tied_maximum() {
     let mut lab = Lab {
         profiles: Profiles::new().unwrap(),
         world: None,
+        use_warehouse: false,
+        warehouse: None,
         actor: None,
         policy: None,
     };
-    for metadata in [json!({}), json!({"variant": "no_memory"}), json!({"variant": "r5"})] {
+    for metadata in [
+        json!({}),
+        json!({"variant": "no_memory"}),
+        json!({"variant": "r5"}),
+    ] {
         let manifest = json!({
             "revision": 5, "contract": "5.3.0-draft", "primaryRows": 1, "secondaryRows": 0,
             "actionOrder": ["WAIT", "NORTH", "EAST", "SOUTH", "WEST"],
@@ -251,7 +274,10 @@ fn two_equal_static_choices_remain_visible_and_disconnected_cell_is_rejected() {
     };
     assert!(actor.observe(input).is_err());
     input.cell = [0, 0];
-    assert_eq!(actor.observe(input).unwrap(), [5, 5, 0, 5, 5, 1, 1, 2, 0, 1, 3, 0]);
+    assert_eq!(
+        actor.observe(input).unwrap(),
+        [5, 5, 0, 5, 5, 1, 1, 2, 0, 1, 3, 0]
+    );
 }
 
 #[test]
@@ -263,4 +289,31 @@ fn one_way_rejects_reverse_independently_of_policy() {
     let frame = world.step(&[2, 4], &profiles).unwrap();
     assert_eq!(frame.processing, ["BLOCKED", "TRAFFIC"]);
     assert!(world.restrict(vec![[[0, 0], [2, 0]]]).is_err());
+}
+
+#[test]
+fn warehouse_motion_is_direction_independent_and_keeps_endpoint_reservations() {
+    let profiles = Profiles::warehouse().unwrap();
+    let mut duration = None;
+    for (action, goal) in [(2, [1, 0]), (1, [0, 1]), (3, [0, -1]), (4, [-1, 0])] {
+        let mut world = World::reset(vec![[0, 0], goal], vec![[0, 0]], vec![1]).unwrap();
+        let mut frame = world.step(&[action], &profiles).unwrap();
+        assert_eq!(frame.processing, ["PASS"]);
+        assert_eq!(frame.headings, [action - 1]);
+        while frame.remaining[0] != 0 {
+            frame = world.step(&[0], &profiles).unwrap();
+            assert_eq!(frame.processing, ["BUSY"]);
+        }
+        assert_eq!(frame.cells, [goal]);
+        assert_eq!(*duration.get_or_insert(frame.tick), frame.tick);
+        world.restart(vec![goal], vec![1]).unwrap();
+        world.restrict(vec![[goal, [0, 0]]]).unwrap();
+        assert_eq!(
+            world
+                .step(&[(action + 1) % 4 + 1], &profiles)
+                .unwrap()
+                .processing,
+            ["BLOCKED"]
+        );
+    }
 }

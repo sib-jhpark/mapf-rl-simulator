@@ -23,7 +23,7 @@ impl GridCell {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GridMap {
     width: u32,
     height: u32,
@@ -122,8 +122,11 @@ impl GridMap {
                 || self.is_blocked(b)?
                 || !(x + 1 == u && y == v || y + 1 == v && x == u)
                 || mode > 2
+                // Every rule blocks at least one direction. Core allows one rule per pair.
+                || !denied.permits([x, y], [u, v])
+                || !denied.permits([u, v], [x, y])
             {
-                return Err(MapError::CellOutOfBounds(b));
+                return Err(MapError::InvalidEdge(a, b));
             }
             if mode != 1 {
                 denied.deny([x, y], [u, v]);
@@ -202,6 +205,7 @@ pub enum MapError {
     Empty,
     TooLarge,
     CellOutOfBounds(GridCell),
+    InvalidEdge(GridCell, GridCell),
     WorldOutOfBounds,
     Invalid(ValidationError),
 }
@@ -223,6 +227,9 @@ impl fmt::Display for MapError {
                 cell.column, cell.row
             ),
             Self::WorldOutOfBounds => formatter.write_str("world position is outside the map"),
+            Self::InvalidEdge(a, b) => {
+                write!(formatter, "invalid or duplicate edge {a:?} to {b:?}")
+            }
             Self::Invalid(error) => error.fmt(formatter),
         }
     }
@@ -261,4 +268,13 @@ fn one_way_map_permits_wait_and_forward_only() {
     assert!(map.permits(a, a));
     assert!(map.permits(a, b));
     assert!(!map.permits(b, a));
+    for mode in 0..=2 {
+        let duplicate = vec![[0, 0, 1, 0, mode], [0, 0, 1, 0, 2]];
+        assert_eq!(
+            map.restrict_edges(duplicate),
+            Err(MapError::InvalidEdge(a, b))
+        );
+        assert!(map.permits(a, b));
+        assert!(!map.permits(b, a));
+    }
 }

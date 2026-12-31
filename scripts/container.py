@@ -2,14 +2,27 @@
 
 import json
 import os
+import re
 from pathlib import Path
 
 
 def environment(state=None):
     root = Path("/run/mapf-demo")
     kind = state["mapType"] if state else "standard"
-    source = root if kind == "standard" else root / "maps/mega"
+    if kind == "catalog":
+        kind = state.get("catalogKey", "")
+        if not re.fullmatch(r"catalog_[0-9a-f]{32}_[1-9][0-9]{0,9}", kind):
+            raise ValueError("Invalid catalog version")
+    elif kind not in ("standard", "mega"):
+        raise ValueError("Unknown map")
+    source = root if kind == "standard" else root / "maps" / kind
     info = json.loads((source / "connection.json").read_text())
+    if state:
+        prefix = "target" if state["phase"] == "PREPARING" else "active"
+        if info["mapId"] != state[prefix + "MapId"] or (
+            kind.startswith("catalog_") and info["mapRevision"] != state[prefix + "Revision"]
+        ):
+            raise ValueError("Unexpected runtime map")
     env = dict(os.environ)
     env.update(
         {
@@ -33,13 +46,16 @@ def environment(state=None):
         }
     )
     if state:
-        env["MAPF_EDGE_RULES"] = json.dumps(state.get("edgeRules", []), separators=(",", ":"))
         directory = (
             Path("/var/lib/mapf-simulator")
             / kind
             / str(state.get("checkpointGeneration", state["generation"]))
         )
         directory.mkdir(parents=True, exist_ok=True)
+        # Large imported grids can exceed the OS limit for one environment variable.
+        rules = directory / "rules.json"
+        rules.write_text(json.dumps(state.get("edgeRules", []), separators=(",", ":")))
+        env["MAPF_EDGE_RULES_FILE"] = str(rules)
         env["MAPF_SIMULATOR_SPOOL_PATH"] = str(directory / "spool.json")
         env["MAPF_SIMULATOR_CHECKPOINT_PATH"] = str(directory / "checkpoint.json")
     return env

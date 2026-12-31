@@ -47,12 +47,12 @@
     "maps/warehouse-mega-stations-v1.json": "e17a1f6cedefedbcebf2817d3aea014460eaa2bd4dd965c0369252db685d7aba",
     "maps/warehouse-mega-stations.json": "b02b495c6d92c9184d6d8a4c9abe5f1ad9bcdb823df12df0521ddeb5c26b0d49",
     "maps/warehouse-stations.json": "67656cc0a68ce03d92f313483f0e3a259436a8c892f3f81523d145dc9ae237f1",
-    "openapi/openapi.json": "6b92d6d2cba244043d5b82315c07ccab53a908a1f38669e14ce3cb5646ba5d63",
+    "openapi/openapi.json": "4ab47454313f1f2235e451543e74f045d9b18ecbcbed9f6ccc1c88746d511869",
     "schemas/auto-assignment.schema.json": "496f92d54445aebc3d8ba54c48b146381829250c261bfdce28b93958787b82f1",
     "schemas/battery-policy.schema.json": "77fbcafcae6510832670032791e138a7e66b66aa5003abebabad9b1758ff9119",
     "schemas/buffer.schema.json": "bff7328195d66f0e6de2992c7241d2dff5c578ef36b9d87bd4bf0252c2050e75",
     "schemas/common.schema.json": "cd778d005637ba97bf649f1bae5533a3d5dd1f852be85659966c1311a9b0ad5e",
-    "schemas/local-map-control.schema.json": "179547341bbfa671d9cd47e1345ac344fc408ae8754a53f98fd866df7606a745",
+    "schemas/local-map-control.schema.json": "ca28e85c649f739ce9cb4f94fef3392ce4055c760e6cb2be73f2bc028d96ecf3",
     "schemas/map.schema.json": "c1b47badde547629298e4cd1dca8555d7f64ab350a602359c5962b68d78367ce",
     "schemas/motion-profile.schema.json": "252a4147554377bd013ba5b9d3a4d3647501f317519d25e754a30437be42fa56",
     "schemas/order-queue.schema.json": "3e8c32dc67cf3a4360818937f38c6188add2fd5979e32345ef6ae1406116a303",
@@ -65,7 +65,7 @@
     "schemas/policy-validation-vectors.schema.json": "bef97226a93e8607bd66feb53e0616c955830ff15705f15eefa4b4e935353148",
     "schemas/problem.schema.json": "1257872f991aae3cf413fe08cd3800b9ef242114433a02dc59e737eaf4c12d4e",
     "schemas/robot-capability.schema.json": "36c535c2507b824d9e6d5ba3885ce001672b58205d140a77b59a472126562746",
-    "schemas/robot-provisioning.schema.json": "350c140eb9ff84a88806e35621061e297974dd675912181158e3c52ea704b8a4",
+    "schemas/robot-provisioning.schema.json": "a4736adf44f76aafcbd6347b50ccfa2c7583d0a82950e61c1586983a05661cbc",
     "schemas/robot-removal.schema.json": "b0d9b67481da72b7e1eaefccd44e1706875fcc8b8fae4f573d6157fb73815ba4",
     "schemas/station-catalog.schema.json": "10cc2cea4740bb4ef7941f92a685178fa31685f1bc924a3cd6a19d5a68757235",
     "schemas/telemetry.schema.json": "f20ac726ac8b94d81182a58bfb81050bf55f3f591af769393168e3104acaac17",
@@ -74,6 +74,6 @@
     "vendor/vda5050/3.0.0.lock.json": "f270df03a15ab7ce892d56eee534cab126725ca6bc06cd2f51197581689e3944",
     "vendor/vda5050/ADOPTION.md": "71a20f67c8d204d6e4a5cc97491fa11679b74c21fa573a7dd0c9cec4ffcd3c27"
   },
-  "sourceRevision": "9798282e251f17f6cf808da00f6b72a0988113c9-dirty",
-  "treeDigestSha256": "a315c92282b545bfcb4209bfa3de8befdda4e653750d84667c8e6a26ac483ec1"
+  "sourceRevision": "5ef00e9cf0f4246fc6cb026fdc82d831e746cde9",
+  "treeDigestSha256": "48bb1b963bc1ea7d085f1c79fafaa49f3d2a84abb834d4ed66e61105af74df78"
 }
