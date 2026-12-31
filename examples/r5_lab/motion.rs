@@ -1,6 +1,12 @@
 //! Fixed physical profiles from Core docs/local-mbrl/v0.0.0.1/protocol.json#motion.
 //! Each phase starts and ends at rest. No path is shortened to hit a tick.
+use mapf_rl_simulator::contracts::generated::ActionCandidate;
+use mapf_rl_simulator::motion::{
+    ActuatorEffect, MotionLimits, preview_motion_to_target, preview_stop_trajectory,
+};
+use mapf_rl_simulator::types::{Acceleration, RobotState, Velocity, WorldPosition};
 use ruckig::{InputParameter, Result as Status, Ruckig, Trajectory};
+use std::collections::VecDeque;
 use std::f64::consts::{FRAC_PI_2, PI};
 
 pub type Cell = [i32; 2];
@@ -12,6 +18,7 @@ pub struct Profiles {
     // Index zero is the exact start. Angles are unsigned radians.
     turns: [Vec<f64>; 3],
     drive: Vec<f64>,
+    warehouse: Option<(MotionLimits, Vec<RobotState>)>,
 }
 
 impl Profiles {
@@ -20,9 +27,15 @@ impl Profiles {
     }
 
     pub fn warehouse_at(limits: [u16; 4]) -> Result<Self, Box<dyn std::error::Error>> {
+        let trajectory = mapf_rl_simulator::unit_motion::warehouse_drive_states(limits)?;
         Ok(Self {
             turns: std::array::from_fn(|_| vec![0.0]),
-            drive: mapf_rl_simulator::unit_motion::warehouse_drive_with_limits(limits)?,
+            drive: trajectory
+                .1
+                .iter()
+                .map(|s| s.position().x_meters())
+                .collect(),
+            warehouse: Some(trajectory),
         })
     }
 
@@ -38,6 +51,7 @@ impl Profiles {
                 profile(PI, FRAC_PI_2, PI, 4.0 * PI)?,
             ],
             drive: profile(1.0, 1.0, 1.0, 4.0)?,
+            warehouse: None,
         })
     }
 }
@@ -102,7 +116,74 @@ pub struct Pose {
     pub remaining: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// Positions are in the robot's one-metre edge frame. Both endpoints stay
+/// reserved while braking, at rest between cells, and during the restart.
+#[derive(Debug)]
+struct Interrupted {
+    braking: VecDeque<f64>,
+    restart: VecDeque<RobotState>,
+    state: RobotState,
+    holding: bool,
+}
+
+impl Interrupted {
+    fn new(state: RobotState, limits: MotionLimits) -> Result<Self, Box<dyn std::error::Error>> {
+        let braking: VecDeque<_> = preview_stop_trajectory(
+            state,
+            limits.max_emergency_deceleration_mps2(),
+            limits.max_emergency_jerk_mps3(),
+            limits,
+        )?
+        .into_iter()
+        .map(|segment| segment.end.x_meters())
+        .collect();
+        let end = braking
+            .back()
+            .copied()
+            .unwrap_or(state.position().x_meters());
+        if end > 1.0 + EPS || end < state.position().x_meters() - EPS {
+            return Err("emergency stop outside protected edge".into());
+        }
+        let target = WorldPosition::new(1., 0.)?;
+        let rest = RobotState::new(
+            WorldPosition::new(end, 0.)?,
+            Velocity::ZERO,
+            Acceleration::ZERO,
+            0.,
+        )?;
+        let mut restart = VecDeque::new();
+        let mut next = rest;
+        while (next.position().x_meters() - 1.).abs() > EPS
+            || next.velocity().magnitude() > EPS
+            || next.acceleration().magnitude() > EPS
+        {
+            if restart.len() >= 300 {
+                return Err("restart did not converge".into());
+            }
+            let preview = preview_motion_to_target(
+                next,
+                ActionCandidate::East,
+                target,
+                limits,
+                ActuatorEffect::nominal(),
+            )?;
+            let x = preview.next.position().x_meters();
+            if x < next.position().x_meters() - EPS || x > 1. + EPS {
+                return Err("restart outside protected edge".into());
+            }
+            next = preview.next;
+            restart.push_back(next);
+        }
+        Ok(Self {
+            braking,
+            restart,
+            state: rest,
+            holding: true,
+        })
+    }
+}
+
+#[derive(Debug)]
 pub struct Robot {
     pub cell: Cell,
     pub target: Cell,
@@ -110,6 +191,7 @@ pub struct Robot {
     initial_heading: u8,
     target_heading: u8,
     elapsed: usize,
+    interruption: Option<Interrupted>,
 }
 
 fn yaw(heading: u8) -> f64 {
@@ -130,6 +212,7 @@ impl Robot {
             initial_heading: heading,
             target_heading: heading,
             elapsed: 0,
+            interruption: None,
         }
     }
 
@@ -146,8 +229,42 @@ impl Robot {
         &profiles.turns[delta.min(4 - delta) as usize]
     }
 
-    pub fn advance(&mut self, profiles: &Profiles) {
+    pub fn brake(&mut self, profiles: &Profiles) -> Result<bool, Box<dyn std::error::Error>> {
+        let (limits, states) = profiles
+            .warehouse
+            .as_ref()
+            .ok_or("expected warehouse drive")?;
+        let state = match &self.interruption {
+            Some(run) if run.holding => return Ok(false),
+            Some(run) => run.state,
+            None => states[self.elapsed],
+        };
+        self.interruption = Some(Interrupted::new(state, *limits)?);
+        Ok(true)
+    }
+
+    pub fn advance(&mut self, profiles: &Profiles, stop: bool) {
         if self.pose.remaining == 0 {
+            return;
+        }
+        if let Some(run) = &mut self.interruption {
+            let distance = if let Some(x) = run.braking.pop_front() {
+                x
+            } else if stop {
+                run.state.position().x_meters()
+            } else if let Some(state) = run.restart.pop_front() {
+                run.holding = false;
+                run.state = state;
+                state.position().x_meters()
+            } else {
+                1.
+            };
+            self.pose.remaining = run.braking.len() + run.restart.len();
+            if self.pose.remaining == 0 {
+                *self = Self::stopped(self.target, self.target_heading);
+            } else {
+                self.translate(distance);
+            }
             return;
         }
         self.elapsed += 1;
@@ -166,11 +283,13 @@ impl Robot {
         } else {
             self.pose.heading = self.target_heading;
             self.pose.yaw = yaw(self.target_heading);
-            let distance = profiles.drive[self.elapsed - rotation_ticks];
-            self.pose.position = std::array::from_fn(|axis| {
-                f64::from(self.cell[axis])
-                    + distance * f64::from(self.target[axis] - self.cell[axis])
-            });
+            self.translate(profiles.drive[self.elapsed - rotation_ticks]);
         }
+    }
+
+    fn translate(&mut self, distance: f64) {
+        self.pose.position = std::array::from_fn(|axis| {
+            f64::from(self.cell[axis]) + distance * f64::from(self.target[axis] - self.cell[axis])
+        });
     }
 }

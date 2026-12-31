@@ -4,6 +4,68 @@ use sha2::{Digest, Sha256};
 use std::fs;
 
 #[test]
+fn local_stop_precedes_claims_and_global_conflicts_are_distinct() {
+    let profiles = Profiles::warehouse().unwrap();
+    let mut world = World::reset(
+        vec![[0, 0], [1, 0], [1, 1]],
+        vec![[0, 0], [1, 1]],
+        vec![1, 2],
+    )
+    .unwrap();
+    let first = world.step_sensed(&[2, 3], &profiles, &[false; 2]).unwrap();
+    assert_eq!(first.processing, ["TRAFFIC"; 2]);
+    assert_eq!(first.simultaneous, [0, 1]);
+    let second = world
+        .step_sensed(&[2, 3], &profiles, &[true, false])
+        .unwrap();
+    assert_eq!(second.processing, ["SAFETY", "PASS"]);
+    let third = world.step_sensed(&[2, 0], &profiles, &[false; 2]).unwrap();
+    assert_eq!(third.processing, ["TRAFFIC", "BUSY"]);
+    assert!(third.simultaneous.is_empty());
+    assert!(world.step(&[0, 0], &profiles).is_err());
+    assert!(world.step_sensed(&[0, 0], &profiles, &[false]).is_err());
+}
+
+#[test]
+fn sensor_braking_preserves_motion_and_endpoint_protection_until_clear() {
+    let profiles = Profiles::warehouse().unwrap();
+    let mut world = World::reset(
+        vec![[0, 0], [1, 0], [2, 0]],
+        vec![[0, 0], [2, 0]],
+        vec![1, 3],
+    )
+    .unwrap();
+    let mut f = world.step_sensed(&[2, 0], &profiles, &[false; 2]).unwrap();
+    for _ in 0..5 {
+        f = world.step_sensed(&[0; 2], &profiles, &[false; 2]).unwrap();
+    }
+    for _ in 0..2 {
+        let before = f.positions[0][0];
+        for tick in 0..12 {
+            let next = world
+                .step_sensed(&[0, 4], &profiles, &[true, false])
+                .unwrap();
+            assert_eq!(next.processing, ["BUSY", "TRAFFIC"]);
+            assert_eq!(next.brake_starts == [0], tick == 0);
+            assert!(next.positions[0][0] >= f.positions[0][0]);
+            assert!(next.remaining[0] > 0);
+            if tick >= 8 {
+                assert_eq!(next.positions[0], f.positions[0]);
+            }
+            f = next;
+        }
+        assert!(f.positions[0][0] > before && f.positions[0][0] < 1.);
+        f = world.step_sensed(&[0; 2], &profiles, &[false; 2]).unwrap();
+    }
+    while f.remaining[0] > 0 {
+        assert!(f.tick < 100);
+        f = world.step_sensed(&[0; 2], &profiles, &[false; 2]).unwrap();
+    }
+    assert_eq!(f.cells[0], [1, 0]);
+    assert_eq!(f.positions[0], [1., 0.]);
+}
+
+#[test]
 fn rest_to_rest_profiles_include_turn_and_arrival_holds() {
     let profiles = Profiles::new().unwrap();
     for (action, goal, turn_ticks) in [(2, [1, 0], 0), (1, [0, 1], 18), (4, [-1, 0], 28)] {

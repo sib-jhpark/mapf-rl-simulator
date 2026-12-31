@@ -25,6 +25,12 @@ pub struct Frame {
     pub processing: Vec<&'static str>,
     pub positions: Vec<[f64; 2]>,
     pub yaw_radians: Vec<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sensor_control: Option<u8>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub simultaneous: Vec<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub brake_starts: Vec<usize>,
 }
 
 #[derive(serde::Deserialize)]
@@ -58,6 +64,7 @@ pub struct World {
     requested: Vec<(usize, Cell, u8)>,
     sweeps: Vec<([f64; 2], [f64; 2])>,
     tick: u64,
+    sensed: bool,
 }
 
 impl World {
@@ -90,6 +97,7 @@ impl World {
             requested: Vec::new(),
             sweeps: Vec::new(),
             tick: 0,
+            sensed: false,
         };
         world.restart(starts, headings)?;
         Ok(world)
@@ -100,6 +108,7 @@ impl World {
             return Err("need one cardinal heading per robot");
         }
         self.tick = 0;
+        self.sensed = false;
         self.fleet.clear();
         self.robots.clear();
         self.robots.extend(
@@ -182,23 +191,57 @@ impl World {
             processing,
             positions: self.robots.iter().map(|r| r.pose.position).collect(),
             yaw_radians: self.robots.iter().map(|r| r.pose.yaw).collect(),
+            sensor_control: None,
+            simultaneous: Vec::new(),
+            brake_starts: Vec::new(),
         }
     }
 
     pub fn step(&mut self, actions: &[u8], profiles: &Profiles) -> Result<Frame, &'static str> {
+        self.apply(actions, profiles, &[])
+    }
+
+    pub fn step_sensed(
+        &mut self,
+        actions: &[u8],
+        profiles: &Profiles,
+        stops: &[bool],
+    ) -> Result<Frame, &'static str> {
+        if !profiles.uses_warehouse() || stops.len() != self.robots.len() {
+            return Err("expected one sensor verdict per warehouse robot");
+        }
+        self.apply(actions, profiles, stops)
+    }
+
+    fn apply(
+        &mut self,
+        actions: &[u8],
+        profiles: &Profiles,
+        stops: &[bool],
+    ) -> Result<Frame, &'static str> {
         if actions.len() != self.robots.len() || actions.iter().any(|&a| a > 4) {
             return Err("need one action in 0..=4 per robot");
         }
+        if self.tick > 0 && self.sensed == stops.is_empty() {
+            return Err("cannot switch sensor mode during a trial");
+        }
+        self.sensed = !stops.is_empty();
         let next_tick = self.tick.checked_add(1).ok_or("tick overflow")?;
         self.claims.clear();
         let claims = &mut self.claims;
         let mut processing = vec!["PASS"; actions.len()];
+        let mut simultaneous = Vec::new();
+        let mut brake_starts = Vec::new();
         self.requested.clear();
         let requested = &mut self.requested;
         for (index, (robot, &action)) in self.robots.iter().zip(actions).enumerate() {
             if robot.pose.remaining > 0 {
                 processing[index] = "BUSY";
             } else if action != 0 {
+                if stops.get(index) == Some(&true) {
+                    processing[index] = "SAFETY";
+                    continue;
+                }
                 let heading = action - 1;
                 let [dx, dy] = DIRECTIONS[heading as usize];
                 let dest = [robot.cell[0] + dx, robot.cell[1] + dy];
@@ -229,12 +272,25 @@ impl World {
                 self.robots[index].begin(dest, heading, drive(index));
             } else {
                 processing[index] = "TRAFFIC";
+                if !stops.is_empty() {
+                    simultaneous.push(index);
+                }
             }
         }
         self.sweeps.clear();
         for (index, robot) in self.robots.iter_mut().enumerate() {
             let start = robot.pose.position;
-            robot.advance(drive(index));
+            let stop = stops.get(index) == Some(&true);
+            let profile = drive(index);
+            if stop
+                && processing[index] == "BUSY"
+                && robot
+                    .brake(profile)
+                    .map_err(|_| "unsafe sensor braking trajectory")?
+            {
+                brake_starts.push(index);
+            }
+            robot.advance(profile, stop);
             if profiles.uses_warehouse() {
                 self.sweeps.push((start, robot.pose.position));
             }
@@ -242,6 +298,9 @@ impl World {
         mapf_rl_simulator::fleet::check_warehouse_sweeps(&mut self.sweeps)?;
         self.check_sweeps()?;
         self.tick = next_tick;
-        Ok(self.frame(processing))
+        let mut frame = self.frame(processing);
+        frame.simultaneous = simultaneous;
+        frame.brake_starts = brake_starts;
+        Ok(frame)
     }
 }

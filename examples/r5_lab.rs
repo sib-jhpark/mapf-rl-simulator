@@ -44,6 +44,8 @@ enum Command {
     },
     Step {
         actions: Vec<u8>,
+        #[serde(default)]
+        sensor_stops: Option<Vec<bool>>,
     },
     Prepare {
         free: Vec<Cell>,
@@ -121,7 +123,8 @@ impl Lab {
                     world.configure(fleet)?;
                 }
                 self.use_warehouse = true;
-                let frame = world.initial();
+                let mut frame = world.initial();
+                frame.sensor_control = Some(1);
                 self.world = Some(world);
                 Ok(Reply::Frame(frame))
             }
@@ -140,16 +143,20 @@ impl Lab {
                 self.world = Some(world);
                 Ok(Reply::Frame(frame))
             }
-            Command::Step { actions } => {
+            Command::Step {
+                actions,
+                sensor_stops,
+            } => {
                 let world = self.world.as_mut().ok_or("reset required before step")?;
-                Ok(Reply::Frame(world.step(
-                    &actions,
-                    if self.use_warehouse {
-                        self.warehouse.as_ref().ok_or("missing profile")?
-                    } else {
-                        &self.profiles
-                    },
-                )?))
+                let profiles = if self.use_warehouse {
+                    self.warehouse.as_ref().ok_or("missing profile")?
+                } else {
+                    &self.profiles
+                };
+                Ok(Reply::Frame(match sensor_stops {
+                    Some(stops) => world.step_sensed(&actions, profiles, &stops)?,
+                    None => world.step(&actions, profiles)?,
+                }))
             }
             Command::Prepare { free, goal } => {
                 self.actor = None;
