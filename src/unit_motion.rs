@@ -18,8 +18,21 @@ pub fn warehouse_drive_at(speed: u8) -> Result<Vec<f64>, Box<dyn std::error::Err
 
 /// Speed, acceleration, deceleration and jerk in tenths of their SI units.
 pub fn warehouse_drive_with_limits(
-    [speed, acceleration, deceleration, jerk]: [u16; 4],
+    limits: [u16; 4],
 ) -> Result<Vec<f64>, Box<dyn std::error::Error>> {
+    let (_, samples) = warehouse_drive_states(limits)?;
+    let mut positions: Vec<_> = samples
+        .iter()
+        .map(|state| state.position().x_meters().clamp(0., 1.))
+        .collect();
+    *positions.last_mut().unwrap() = 1.;
+    Ok(positions)
+}
+
+/// Keep velocity and acceleration for an offline robot braking mid-edge.
+pub fn warehouse_drive_states(
+    [speed, acceleration, deceleration, jerk]: [u16; 4],
+) -> Result<(crate::motion::MotionLimits, Vec<RobotState>), Box<dyn std::error::Error>> {
     if ![speed, acceleration, deceleration]
         .iter()
         .all(|n| (1..=30).contains(n))
@@ -38,35 +51,35 @@ pub fn warehouse_drive_with_limits(
     )?;
     let start = WorldPosition::new(0.0, 0.0)?;
     let target = WorldPosition::new(1.0, 0.0)?;
+    let initial = RobotState::new(start, Velocity::ZERO, Acceleration::ZERO, 0.)?;
     let mut engine = SimulationEngine::new(
         ManualMonotonicClock::default(),
         RobotId::new("profile")?,
         GridMap::new(2, 1, WorldPosition::new(-0.5, -0.5)?, 1., [])?,
-        RobotState::new(start, Velocity::ZERO, Acceleration::ZERO, 0.)?,
+        initial,
         config,
         0,
         &[],
     )?;
-    let mut samples = vec![0.0];
+    let mut samples = vec![initial];
     for _ in 0..300 {
         let step = engine.step_with_target(2, Some(target.into()))?;
         let state = step.state;
         let x = state.position().x_meters();
         if step.safety_outcome != SafetyOutcome::Accept
-            || x < *samples.last().unwrap() - 1e-9
+            || x < samples.last().unwrap().position().x_meters() - 1e-9
             || x > 1.0 + 1e-9
             || state.position().y_meters() != 0.0
         {
             return Err("unsafe warehouse unit profile".into());
         }
+        samples.push(state);
         if (x - 1.).abs() < 1e-9
             && state.velocity().magnitude() < 1e-9
             && state.acceleration().magnitude() < 1e-9
         {
-            samples.push(1.);
-            return Ok(samples);
+            return Ok((engine.motion_limits(), samples));
         }
-        samples.push(x.clamp(0., 1.));
     }
     Err("warehouse unit motion failed to arrive".into())
 }
